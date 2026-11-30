@@ -139,3 +139,79 @@ def test_blocked_owned_symbol_prevents_other_entry(tmp_path,monkeypatch):
     assert status['status']=='needs_attention'
     assert status['error']=='owned_position_management_blocked'
     assert not b.posts
+
+
+@pytest.mark.parametrize('side', ['buy', 'sell'])
+def test_pre_post_journal_failure_leaves_order_unattempted(tmp_path, monkeypatch, side):
+    broker = Broker()
+    service = m.Service(broker, None, tmp_path, 'account')
+    day = '2026-09-23'
+    service.state['attempted'][day] = ['ETH/USD']
+    plan = buy()
+    holdings = []
+    if side == 'sell':
+        holdings = position(1)
+        service.state['ownership']['BTC/USD'] = '1'
+        plan = {'order': {'symbol': 'BTC/USD', 'side': 'sell', 'qty': '1',
+                          'type': 'market', 'time_in_force': 'ioc'}}
+    original_event = service.event
+    def fail_after_append(kind, **fields):
+        original_event(kind, **fields)
+        raise OSError('journal fsync failure')
+    monkeypatch.setattr(service, 'event', fail_after_append)
+
+    with pytest.raises(OSError):
+        service.submit(plan, day, holdings)
+    restarted = m.Service(broker, None, tmp_path, 'account')
+    assert not broker.posts
+    assert restarted.state['pending'] is None
+    assert restarted.state['attempted'][day] == ['ETH/USD']
+    restarted.submit(plan, day, holdings)
+    records = [json.loads(line) for line in (tmp_path / 'journal.jsonl').read_text().splitlines()]
+    prepared = [r['client_order_id'] for r in records if r['kind'] == 'intent_created']
+    assert len(prepared) == len(set(prepared)) == 2
+    assert [p['client_order_id'] for p in broker.posts] == prepared[1:]
+
+
+def test_post_response_journal_failure_preserves_pending(tmp_path, monkeypatch):
+    broker = Broker()
+    service = m.Service(broker, None, tmp_path, 'account')
+    original_event = service.event
+    def fail_after_post(kind, **fields):
+        if kind == 'submit_response':
+            raise OSError('journal unavailable')
+        original_event(kind, **fields)
+    monkeypatch.setattr(service, 'event', fail_after_post)
+    with pytest.raises(OSError):
+        service.submit(buy(), '2026-09-23', [])
+    restarted = m.Service(broker, None, tmp_path, 'account')
+    assert restarted.state['attempted']['2026-09-23'] == ['BTC/USD']
+    assert restarted.state['pending']['client_order_id'] == broker.posts[0]['client_order_id']
+    assert not restarted.reconcile([])
+    with pytest.raises(m.ServiceError, match='Pending'):
+        restarted.submit(buy(), '2026-09-23', [])
+    assert len(broker.posts) == 1
+
+
+def test_interrupted_dispatch_commit_respects_durable_boundary(tmp_path, monkeypatch):
+    broker = Broker()
+    service = m.Service(broker, None, tmp_path, 'account')
+    day = '2026-09-23'
+    atomic = m.atomic
+
+    # Simulate an error after rename, before the final directory fsync reports
+    # success. The restarted process must honor the visible pending intent.
+    def interrupted_commit(path, value):
+        atomic(path, value)
+        if path.name == 'state.json' and value.get('pending'):
+            raise OSError('directory fsync failed')
+    monkeypatch.setattr(m, 'atomic', interrupted_commit)
+    with pytest.raises(m.ServiceError, match='Durable'):
+        service.submit(buy(), day, [])
+    assert not broker.posts
+    restarted = m.Service(broker, None, tmp_path, 'account')
+    assert restarted.state['attempted'][day] == ['BTC/USD']
+    assert not restarted.reconcile([])
+    with pytest.raises(m.ServiceError, match='Pending'):
+        restarted.submit(buy(), day, [])
+    assert not broker.posts

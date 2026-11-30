@@ -61,17 +61,17 @@ class MarketDataService:
         self.use_cache = use_cache
 
     def load_history(self, request: DataRequest) -> pd.DataFrame:
-        if self.use_cache and self.cache is not None:
-            cached = self.cache.load(request)
-            if cached is not None:
-                LOGGER.debug("Cache hit for %s", request.member.symbol)
-                return cached
+        # An open-ended range can acquire or revise bars every time it is requested.
+        if not self.use_cache or self.cache is None or not request.end:
+            return self.provider.fetch_bars(request)
+
+        cached = self.cache.load(request)
+        if cached is not None:
+            LOGGER.debug("Cache hit for %s", request.member.symbol)
+            return cached
 
         frame = self.provider.fetch_bars(request)
-
-        if self.use_cache and self.cache is not None:
-            self.cache.store(request, frame)
-
+        self.cache.store(request, frame)
         return frame
 
 

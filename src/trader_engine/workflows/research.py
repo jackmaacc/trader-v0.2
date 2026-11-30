@@ -92,6 +92,9 @@ class ResearchWorkflow:
 
         metadata = {
             "run_at": datetime.now(timezone.utc).isoformat(),
+            "last_bar_by_symbol": {
+                symbol: bars.index.max().isoformat() for symbol, bars in dataset.raw_by_symbol.items()
+            },
             "processed_symbols": dataset.processed_symbols,
             "skipped_symbols": dataset.skipped_symbols,
             "universe_size": len(dataset.members_by_symbol) + dataset.skipped_symbols,

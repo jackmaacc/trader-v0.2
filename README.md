@@ -103,6 +103,8 @@ pip install -r requirements.txt
 python scripts/run_research.py --config configs/default.yaml
 ```
 
+With `data.end_date` unset, each run fetches fresh history. Set an explicit end date and enable `data.use_cache` to reuse a fixed range. In `run_summary.json`, `metadata.last_bar_by_symbol` gives the latest input bar for each processed symbol and `metadata.run_at` records when the report was generated.
+
 For a faster smoke run against a smaller universe:
 
 ```bash

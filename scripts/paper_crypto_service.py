@@ -166,24 +166,42 @@ class Service:
         return True
     def submit(self,plan,day,positions):
         if self.observe:raise ServiceError('Observation cannot submit')
-        payload=dict(plan['order']);s=payload['symbol']
-        if self.state['pending']:raise ServiceError('Pending intent blocks submission')
-        if payload['side']=='buy':
-            attempts=self.state['attempted'].setdefault(day,[])
-            if s in attempts:raise ServiceError('Entry already attempted')
-            attempts.append(s)
-        self.state['sequence']+=1
-        cid='cm-'+hashlib.sha256((self.expected+':'+str(self.directory.resolve())+':'+str(self.state['sequence'])).encode()).hexdigest()[:36]
-        payload['client_order_id']=cid
-        self.state['pending']=dict(client_order_id=cid,payload=payload,position_before=str(quantities(positions).get(s,D(0))),owned_before=self.state['ownership'].get(s,'0'),created_at=datetime.now(timezone.utc).isoformat())
-        self.save() # Durable intent and attempted-day record precede the only POST.
-        self.event('intent_created',client_order_id=cid,payload=payload)
+        if self.storage_failed:
+            raise ServiceError('Durable state write previously failed; restart reconciliation required')
+        payload = dict(plan['order'])
+        s = payload['symbol']
+        if self.state['pending']:
+            raise ServiceError('Pending intent blocks submission')
+        is_entry = payload['side'] == 'buy'
+        if is_entry and s in self.state['attempted'].get(day, []):
+            raise ServiceError('Entry already attempted')
+        position_before = str(quantities(positions).get(s, D(0)))
+
+        # Reserve the ID before appending: even a partial or interrupted journal
+        # write must never make a later, different intent reuse this identity.
+        self.state['sequence'] += 1
+        self.save()
+        identity = f"{self.expected}:{self.directory.resolve()}:{self.state['sequence']}"
+        cid = 'cm-' + hashlib.sha256(identity.encode()).hexdigest()[:36]
+        payload['client_order_id'] = cid
+        self.event('intent_created', client_order_id=cid, payload=payload, signal_day=day)
+
+        # Until this atomic commit the broker cannot have been contacted. After
+        # it, a crash must reconcile by ID even if the order is not yet visible.
+        if is_entry:
+            self.state['attempted'].setdefault(day, []).append(s)
+        self.state['pending'] = dict(
+            client_order_id=cid, payload=payload, position_before=position_before,
+            owned_before=self.state['ownership'].get(s, '0'),
+            created_at=datetime.now(timezone.utc).isoformat(),
+        )
+        self.save()
         try:
-            order=self.broker.submit(payload)
-            self.event('submit_response',client_order_id=cid,status=order.get('status'))
+            order = self.broker.submit(payload)
         except Exception:
-            self.event('submit_outcome_unknown',client_order_id=cid)
+            self.event('submit_outcome_unknown', client_order_id=cid)
             return
+        self.event('submit_response', client_order_id=cid, status=order.get('status'))
     def tick(self,now=None):
         explicit_now=now is not None
         now=now or datetime.now(timezone.utc);checked=now.isoformat()
