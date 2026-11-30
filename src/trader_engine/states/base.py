@@ -7,6 +7,10 @@ from typing import Any
 import pandas as pd
 
 
+class MissingTrainingFeatures(ValueError):
+    """The training slice has no observed features usable by the configured model."""
+
+
 class BaseStateModel(ABC):
     def fit(self, frame: pd.DataFrame) -> "BaseStateModel":
         return self

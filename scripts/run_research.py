@@ -25,6 +25,11 @@ def main() -> None:
     result = workflow.run()
 
     print(f"Artifacts: {result['artifacts_dir']}")
+    metrics = result["metrics"]
+    print(
+        f"Simulated return: {metrics['total_return']:.2%} | "
+        f"Max drawdown: {metrics['max_drawdown']:.2%} | Closed trades: {metrics['trade_count']}"
+    )
     print("Top opportunities:")
     opportunities = result["opportunities"]
     if opportunities.empty:
@@ -32,7 +37,7 @@ def main() -> None:
     else:
         print(
             opportunities[
-                ["symbol", "asset_class", "direction", "expected_value", "confidence", "score", "current_state"]
+                ["symbol", "as_of", "asset_class", "direction", "expected_value", "confidence", "score", "current_state"]
             ]
             .head(15)
             .to_string(index=False)

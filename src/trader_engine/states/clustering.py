@@ -15,7 +15,7 @@ except ImportError:  # pragma: no cover - exercised when optional dependency is 
     StandardScaler = None
 
 from trader_engine.core.config import StateConfig
-from trader_engine.states.base import BaseStateModel
+from trader_engine.states.base import BaseStateModel, MissingTrainingFeatures
 from trader_engine.states.utils import infer_state_family
 
 
@@ -105,9 +105,12 @@ def fit_cluster_bundle(
     requested_cluster_count: int,
 ) -> ClusterBundle:
     _require_sklearn()
-    features = [column for column in selected_features if column in frame.columns and frame[column].notna().any()]
-    if not features:
+    available = [column for column in selected_features if column in frame.columns]
+    if not available:
         raise ValueError("No configured cluster_features were found in the feature frame.")
+    features = [column for column in available if frame[column].notna().any()]
+    if not features:
+        raise MissingTrainingFeatures("Configured cluster features have no observations in the training window.")
 
     training = frame[features].copy()
     medians = training.median().fillna(0.0)

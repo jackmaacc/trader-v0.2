@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 from trader_engine.research.strategy_spec import StrategySpec,CANDIDATE_IDS
-from trader_engine.research.etf_sensitivity import prepare_ytd,compiled_library,run_scenario,DAILY_FIELDS
+from trader_engine.research.etf_sensitivity import prepare_ytd,compiled_library,kernel_compiler,run_scenario,DAILY_FIELDS
 from trader_engine.workflows.net_edge import load_dataset
 from trader_engine.backtest.engine import BacktestEngine
 
@@ -112,7 +112,7 @@ def source_hashes(root):
     return {str(p.relative_to(root)):digest(p) for p in sorted(files)}
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=argparse.ArgumentParser(description=__doc__, epilog="Set CXX to a C++17 compiler executable name or path; default search order is clang++, then g++.")
     parser.add_argument("--inputs",required=True,help="Prepared bundle containing dataset, raw, and refresh audit")
     parser.add_argument("--output",required=True)
     parser.add_argument("--workers",type=int,default=6)
@@ -129,6 +129,7 @@ def main(argv=None):
     selected=schedule.loc[(dates>=start)&(dates<=end)]
     sessions=tuple(selected.market_open.dt.tz_convert("America/New_York").dt.strftime("%Y-%m-%d"))
     if not sessions or sessions[-1]!=end: raise ValueError("Calendar must include the completed September 23 session")
+    compiler = kernel_compiler()
     output.mkdir(parents=True)
     shutil.copytree(inputs,output/"inputs")
     snapshot=output/"source_snapshot"
@@ -153,11 +154,11 @@ def main(argv=None):
         base_git_commit=git_sha,source_hashes=frozen_sources,scenario_file_sha256=digest(output/"scenarios.csv"),
         input_manifest_sha256=digest(output/"inputs/dataset/manifest.json"),
         execution_correction="Already-marketable initial stop fills at min(open,stop), with matching initial risk sizing; signals unchanged",
-        compiler=subprocess.check_output(["clang++","--version"],text=True).splitlines()[0],
+        compiler=compiler[1].splitlines()[0],compiler_executable=compiler[0],compiler_version=compiler[1],
         runtime_versions=dict(python=sys.version,numpy=np.__version__,pandas=pd.__version__),
         reference_check_count=len(checks),approved_for_trading=False,broker_orders_submitted=0)
     write_json(output/"protocol.json",protocol)
-    library=compiled_library(output/"build")
+    library=compiled_library(output/"build", compiler=compiler)
     prepared={}
     for candidate in CANDIDATE_IDS:
         prepared[candidate]=prepare_ytd(frames,daily,schedule,actions,candidate,start,end)

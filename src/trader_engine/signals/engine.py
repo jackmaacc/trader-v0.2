@@ -321,7 +321,10 @@ class SignalEngine:
         # The analyzer excludes unrealized training labels; inference requires
         # no future labels and must include the latest completed bar.
         upper_bound = len(signal_frame)
-        for row_number in range(self.signal_config.min_training_bars, upper_bound):
+        first_signal = self.signal_config.min_training_bars
+        if "state_calibration" in signal_frame:
+            first_signal = max(first_signal, int(signal_frame["state_calibration"].sum()))
+        for row_number in range(first_signal, upper_bound):
             training = signal_frame.iloc[: row_number + 1].copy()
             analysis = analyzer.analyze(training)
             snapshot = self.evaluate_snapshot(

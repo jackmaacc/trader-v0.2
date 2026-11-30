@@ -209,6 +209,7 @@ class RobustnessWorkflow:
         self.artifacts.write_frame(f"{base_path}/aggregate_metrics.csv", result.aggregate_metrics)
         self.artifacts.write_frame(f"{base_path}/trades.csv", result.trades)
         self.artifacts.write_frame(f"{base_path}/orders.csv", result.orders)
+        self.artifacts.write_frame(f"{base_path}/terminal_holdings.csv", result.terminal_holdings)
         for name, frame in result.attribution_frames.items():
             self.artifacts.write_frame(f"{base_path}/attribution/{name}.csv", frame)
         for name, frame in result.diagnostic_frames.items():

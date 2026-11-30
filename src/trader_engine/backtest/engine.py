@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from typing import Any
 
@@ -19,6 +19,11 @@ from trader_engine.data.base import validate_bars
 from trader_engine.risk.engine import RiskManager
 
 
+TERMINAL_HOLDING_COLUMNS = (
+    "symbol", "direction", "quantity", "entry_notional", "mark_timestamp", "mark_price", "signed_market_value",
+)
+
+
 @dataclass
 class BacktestResult:
     equity_curve: pd.DataFrame
@@ -28,6 +33,7 @@ class BacktestResult:
     state_performance: pd.DataFrame
     transition_performance: pd.DataFrame
     subperiod_performance: pd.DataFrame
+    terminal_holdings: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=TERMINAL_HOLDING_COLUMNS))
 
 
 class BacktestEngine:
@@ -325,6 +331,19 @@ class BacktestEngine:
                     positions[symbol]["last_state_family"] = str(row.get("state_family", positions[symbol]["last_state_family"]))
                     self._update_trailing_stop(positions[symbol], row)
 
+            if timestamp == timeline[-1]:
+                # Settle at an observed terminal close only. Holdings without a
+                # bar stay in the book at their last mark; their cash and risk
+                # capacity were never available for later entries.
+                for symbol, position in list(positions.items()):
+                    row = row_map.get(symbol)
+                    if row is not None:
+                        cash = self._close_position(
+                            timestamp=timestamp, row=row, position=positions.pop(symbol),
+                            cash=cash, trade_log=trade_log, order_log=order_log,
+                            reason="end_of_test", forced_price=float(row["close"]),
+                        )
+
             current_equity = self._portfolio_equity(cash, positions, last_prices)
             gross_exposure = self._gross_exposure(positions, last_prices, current_equity)
             refresh_session_halt(timestamp)
@@ -410,36 +429,19 @@ class BacktestEngine:
                         )
                     )
 
-        if timeline:
-            final_timestamp = timeline[-1]
-            for symbol, position in list(positions.items()):
-                price = last_prices.get(symbol, position["entry_price"])
-                synthetic_row = pd.Series({"open": price, "close": price, "high": price, "low": price, "state": position["last_state"]})
-                cash = self._close_position(
-                    timestamp=final_timestamp,
-                    row=synthetic_row,
-                    position=positions.pop(symbol),
-                    cash=cash,
-                    trade_log=trade_log,
-                    order_log=order_log,
-                    reason="end_of_test",
-                    forced_price=price,
-                )
-            equity_log.append(
-                {
-                    "timestamp": final_timestamp,
-                    "equity": cash,
-                    "cash": cash,
-                    "gross_exposure": 0.0,
-                    "open_positions": 0,
-                    "modeled_stop_risk_dollars": 0.0,
-                }
-            )
-
-        equity_curve = pd.DataFrame(equity_log).drop_duplicates(subset=["timestamp"], keep="last").set_index("timestamp")
+        terminal_marks = []
+        for symbol, position in positions.items():
+            mark_price = last_prices[symbol]
+            sign = 1 if position["direction"] == SignalDirection.LONG else -1
+            terminal_marks.append((
+                symbol, position["direction"].value, position["quantity"], position["entry_notional"],
+                frames[symbol].index[-1], mark_price, sign * position["quantity"] * mark_price,
+            ))
+        terminal_holdings = pd.DataFrame(terminal_marks, columns=TERMINAL_HOLDING_COLUMNS)
+        equity_curve = pd.DataFrame(equity_log).set_index("timestamp")
         trades = pd.DataFrame(trade_log)
         orders = pd.DataFrame(order_log)
-        metrics = compute_performance_metrics(equity_curve, trades, self.default_config.annualization_factor)
+        metrics = compute_performance_metrics(equity_curve, trades, self.default_config.annualization_factor, orders=orders)
         state_performance = performance_by_state(trades)
         transition_performance = performance_by_transition(trades)
         subperiod = subperiod_performance(trades)
@@ -451,6 +453,7 @@ class BacktestEngine:
             state_performance=state_performance,
             transition_performance=transition_performance,
             subperiod_performance=subperiod,
+            terminal_holdings=terminal_holdings,
         )
 
     def _build_order(

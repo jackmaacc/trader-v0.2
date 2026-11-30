@@ -130,3 +130,39 @@ def test_simultaneous_marketable_stops_respect_portfolio_cap_and_parity(monkeypa
     equity=100000-quantity*(100.6*(1+spec.commission_rate)-100)
     liquidation_risk=quantity*(100-100*(1-spec.one_way_impact)*(1-spec.commission_rate))
     assert liquidation_risk<=spec.max_portfolio_risk*equity+1e-8
+
+
+def test_compiler_selection_respects_cxx_and_falls_back_to_gxx(tmp_path, monkeypatch):
+    from trader_engine.research.etf_sensitivity import kernel_compiler
+
+    gcc = tmp_path / 'g++'
+    gcc.write_text('#!/bin/sh\necho test-g++\n')
+    gcc.chmod(0o755)
+    monkeypatch.delenv('CXX', raising=False)
+    monkeypatch.setenv('PATH', str(tmp_path))
+    assert kernel_compiler() == (str(gcc), 'test-g++')
+
+    clang = tmp_path / 'clang++'
+    clang.symlink_to(gcc)
+    assert kernel_compiler()[0] == str(clang)
+    monkeypatch.setenv('CXX', str(gcc))
+    assert kernel_compiler()[0] == str(gcc)
+    monkeypatch.setenv('CXX', 'missing')
+    with pytest.raises(FileNotFoundError, match='CXX'):
+        kernel_compiler()
+
+
+def test_compiler_version_changes_build_cache_key(tmp_path, monkeypatch):
+    from trader_engine.research.etf_sensitivity import compile_kernel
+
+    wrapper = tmp_path / 'compiler'
+    monkeypatch.setenv('CXX', str(wrapper))
+    def build(version):
+        wrapper.write_text(
+            f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo {version}; exit; fi\n'
+            'while [ "$1" != "-o" ]; do shift; done\n: > "$2"\n'
+        )
+        wrapper.chmod(0o755)
+        return compile_kernel(tmp_path / 'cache')
+
+    assert build('v1') != build('v2')

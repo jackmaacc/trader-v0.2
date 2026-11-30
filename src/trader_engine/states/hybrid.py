@@ -16,6 +16,8 @@ class HybridRegimeKMeansStateModel(BaseStateModel):
         self.regime_sizes: pd.Series = pd.Series(dtype=float)
 
     def fit(self, frame: pd.DataFrame) -> "HybridRegimeKMeansStateModel":
+        if not any(column in frame for column in self.state_config.cluster_features):
+            raise ValueError("No configured cluster_features were found in the feature frame.")
         regimes = self._coarse_regime(frame)
         self.bundle_by_regime = {}
         self.regime_sizes = regimes.value_counts().sort_index()

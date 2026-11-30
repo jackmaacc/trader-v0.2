@@ -10,6 +10,7 @@ import ctypes
 import hashlib
 import os
 import platform
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -155,11 +156,28 @@ def prepare_ytd(frames,daily,schedule,actions,candidate_id,start='2026-01-01',en
         _immutable(symbols,np.int32),_immutable(np.array(vals).reshape(-1,2),np.float64),complete)
 
 
-def compile_kernel(cache_path=None):
+def kernel_compiler() -> tuple[str, str]:
+    """Select a C++17 compiler; CXX may be an executable name or path without flags."""
+    requested = os.environ.get("CXX")
+    names = [requested] if requested else ["clang++", "g++"]
+    for name in names:
+        executable = shutil.which(name)
+        if executable:
+            executable = os.path.abspath(executable)
+            version = subprocess.check_output([executable, "--version"], text=True).strip()
+            return executable, version
+    if requested:
+        raise FileNotFoundError(f"CXX executable not found: {requested}")
+    raise FileNotFoundError("Install clang++ or g++, or set CXX to a C++17 compiler executable.")
+
+
+def compile_kernel(cache_path=None, *, compiler=None):
     """Content-addressed local C++17 build; no fast-math or FP contraction."""
     source=Path(__file__).resolve().parents[1]/'backtest'/'etf_sensitivity_core.cpp'
     flags=['-std=c++17','-O3','-ffp-contract=off','-shared','-fPIC']
-    digest=hashlib.sha256(source.read_bytes()+repr((flags,platform.platform(),platform.machine())).encode()).hexdigest()
+    executable, version = compiler if compiler is not None else kernel_compiler()
+    identity = (executable, version, flags, platform.platform(), platform.machine())
+    digest = hashlib.sha256(source.read_bytes() + repr(identity).encode()).hexdigest()
     root=Path(cache_path) if cache_path else Path(tempfile.gettempdir())/'trader2-etf-kernel'
     root.mkdir(parents=True,exist_ok=True)
     target=root/(digest+('.dylib' if platform.system()=='Darwin' else '.so'))
@@ -167,7 +185,7 @@ def compile_kernel(cache_path=None):
         if not target.exists():
             temp=root/(digest+f'.{os.getpid()}.tmp')
             try:
-                subprocess.run(['clang++',*flags,str(source),'-o',str(temp)],check=True,capture_output=True,text=True)
+                subprocess.run([executable,*flags,str(source),'-o',str(temp)],check=True,capture_output=True,text=True)
                 os.replace(temp,target)
             finally:
                 if temp.exists():temp.unlink()
@@ -189,8 +207,8 @@ class ScenarioResult:
     events: pd.DataFrame
 
 
-def compiled_library(cache_dir=None):
-    return _load_library(cache_path=cache_dir)
+def compiled_library(cache_dir=None, *, compiler=None):
+    return _load_library(compile_kernel(cache_dir, compiler=compiler))
 
 
 def run_scenario(prepared,spec,delay,library=None,cache_path=None):
