@@ -1,0 +1,30 @@
+# Synthetic daily bars for exercising the research workflow from a fresh checkout.
+storage:
+  output_dir: artifacts/offline_demo
+universe:
+  equities: [DEMO-ETF]
+  crypto: [DEMO-COIN]
+data:
+  historical_provider: daily_csv
+  csv_dir: examples/daily_bars
+  start_date: 2024-01-08
+  end_date: 2024-03-25  # Exclusive: finish on a Sunday with the ETF market closed.
+  interval: 1d
+  adjust_prices: false
+  min_history_bars: 50
+features:
+  moving_average_windows: [5, 10, 20]
+states:
+  model_name: feature_bins
+  bin_features: [return_5]
+  bin_count: 3
+signals:
+  min_training_bars: 40
+  min_expected_value: 0
+  min_confidence: 0
+markov:
+  min_state_observations: 3
+risk:
+  initial_capital: 100000
+backtest:
+  annualization_factor: 365

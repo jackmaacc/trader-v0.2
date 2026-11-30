@@ -194,3 +194,57 @@ def test_selection_policy_comparison_runner_emits_summary() -> None:
     }.issubset(result.summary.columns)
     assert not result.fold_metrics.empty
     assert "baseline_policy" in result.experiment_outputs
+
+
+def test_walk_forward_exports_open_marks_per_split(tmp_path, monkeypatch):
+    from trader_engine.signals.engine import SignalEngine
+    from trader_engine.workflows.robustness import RobustnessWorkflow
+
+    config = _test_config()
+    config.storage.output_dir = str(tmp_path)
+    config.backtest.hold_bars = 200
+    config.backtest.use_atr_stop = False
+    config.backtest.exit_on_state_change = False
+    config.backtest.exit_on_signal_flip = False
+    workflow = RobustnessWorkflow(config)
+    raw = _synthetic_raw_frame()
+    members = {
+        "EQUITY": UniverseMember("EQUITY", AssetClass.EQUITY),
+        "CRYPTO": UniverseMember("CRYPTO", AssetClass.CRYPTO),
+    }
+    dataset = workflow.context.prepare_dataset(members, {s: raw for s in members})
+    runner = WalkForwardRunner(workflow.context)
+    prepared = runner.prepare(dataset)
+    assert len(prepared.folds) >= 2
+
+    # Keep both real fold pipelines but use a deterministic always-long equity
+    # signal and an exchange feed ending one bar earlier than the crypto feed.
+    original = SignalEngine.generate_signals_from_analysis
+    def signal(self, **kwargs):
+        frame = original(self, **kwargs)
+        selected = kwargs["member"].symbol == "EQUITY"
+        return frame.assign(signal="long" if selected else "flat", selection_passed=selected)
+    monkeypatch.setattr(SignalEngine, "generate_signals_from_analysis", signal)
+    expected = []
+    for plan in prepared.folds:
+        validation = plan.validation_frames["EQUITY"].iloc[:-1].copy()
+        plan.validation_frames["EQUITY"] = validation.assign(signal="long", selection_passed=True)
+        plan.validation_frames["CRYPTO"] = plan.validation_frames["CRYPTO"].assign(signal="flat", selection_passed=False)
+        equity_input = plan.test_inputs["EQUITY"]
+        equity_input.frame = equity_input.frame.iloc[:-1].copy()
+        expected.extend([(plan.fold.fold_id, "validation", validation.index[-1]),
+                         (plan.fold.fold_id, "test", equity_input.frame.index[-1])])
+
+    result = runner.run_prepared(prepared)
+    workflow._write_walk_forward_artifacts("research/walk_forward", result)
+    marked = pd.read_csv(tmp_path / "research/walk_forward/terminal_holdings.csv", parse_dates=["mark_timestamp"])
+    assert list(marked[["fold_id", "split", "mark_timestamp"]].itertuples(index=False, name=None)) == expected
+    assert set(marked.symbol) == {"EQUITY"}
+    assert (marked.entry_notional > 0).all()
+    assert result.trades.empty
+
+    prepared.folds = []
+    empty = runner.run_prepared(prepared)
+    workflow._write_walk_forward_artifacts("research/walk_forward", empty)
+    exported = pd.read_csv(tmp_path / "research/walk_forward/terminal_holdings.csv")
+    assert exported.empty and list(exported.columns) == list(marked.columns)

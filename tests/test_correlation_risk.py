@@ -50,3 +50,32 @@ def test_engine_rejects_same_batch_correlated_entry_but_keeps_exit():
 @pytest.mark.parametrize('fields',[{'max_pairwise_correlation':1.1},{'max_pairwise_correlation':-.1},{'correlation_lookback_bars':1}])
 def test_invalid_correlation_config_rejected(fields):
     with pytest.raises(ValidationError):RiskConfig(**fields)
+
+
+@pytest.mark.parametrize('as_of', ['2024-02-02', '2024-02-03', '2024-02-04'])
+@pytest.mark.parametrize('candidate,held', [('CRYPTO', 'STOCK'), ('STOCK', 'CRYPTO')])
+def test_mixed_calendar_returns_use_shared_endpoints(as_of, candidate, held):
+    equity_dates = pd.bdate_range(end='2024-02-02', periods=21)
+    all_dates = pd.date_range(equity_dates[0], '2024-02-04')
+    equity = pd.Series(100 + np.arange(21) + np.sin(np.arange(21)), index=equity_dates)
+    # Wild weekend moves reverse before Monday's close. Both symbols have
+    # exactly the same returns between each pair of common closes.
+    crypto = pd.Series(5.0, index=all_dates)
+    crypto.loc[equity_dates] = 2 * equity
+    history = {'STOCK': equity, 'CRYPTO': crypto}
+    risk = RiskManager(RiskConfig(max_pairwise_correlation=.99, correlation_lookback_bars=20))
+    positions = {held: {'direction': 'long'}}
+    assert 'exceeds' in risk.correlation_rejection(candidate, 'long', positions, history, as_of)
+    assert risk.correlation_rejection(candidate, 'short', positions, history, as_of) is None
+    assert 'Insufficient' in risk.correlation_rejection(candidate, 'long', positions, history, equity_dates[-2])
+
+
+@pytest.mark.parametrize('invalid', [float('nan'), float('inf'), 0.0])
+def test_common_window_does_not_skip_invalid_closes_or_include_older_returns(invalid):
+    history, dates = histories()
+    risk = RiskManager(RiskConfig(max_pairwise_correlation=.6, correlation_lookback_bars=5))
+    positions = {'A': {'direction': 'long'}}
+    history['B'].iloc[0] = float('nan')  # Outside the last six common closes.
+    assert 'exceeds' in risk.correlation_rejection('B', 'long', positions, history, dates[-1])
+    history['B'].iloc[-6] = invalid
+    assert 'invalid history' in risk.correlation_rejection('B', 'long', positions, history, dates[-1])

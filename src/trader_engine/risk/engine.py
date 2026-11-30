@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from math import isfinite
 
+import numpy as np
 import pandas as pd
 
 from trader_engine.core.config import RiskConfig
@@ -74,17 +75,24 @@ class RiskManager:
         candidate = close_history.get(symbol)
         if candidate is None:
             return 'Correlation history missing for candidate.'
-        candidate_returns = candidate.loc[:as_of].tail(lookback + 1).pct_change(fill_method=None)
+        candidate = candidate.loc[:as_of]
         side = 1 if str(getattr(direction, 'value', direction)) == 'long' else -1
         for held_symbol, position in positions.items():
             held = close_history.get(held_symbol)
             if held is None:
                 return 'Correlation history missing for held position.'
-            held_returns = held.loc[:as_of].tail(lookback + 1).pct_change(fill_method=None)
-            paired = pd.concat([candidate_returns.rename('candidate'), held_returns.rename('held')], axis=1).dropna()
-            if len(paired) < lookback:
+            held = held.loc[:as_of]
+            # Match both ends of each return: for equity/crypto a Monday return
+            # can start on Friday even though crypto also has weekend closes.
+            endpoints = candidate.index.intersection(held.index, sort=False)[-(lookback + 1):]
+            if len(endpoints) < lookback + 1:
                 return 'Insufficient overlapping correlation history.'
-            correlation = float(paired.candidate.corr(paired.held))
+            closes = pd.DataFrame({'candidate': candidate.loc[endpoints], 'held': held.loc[endpoints]})
+            prices = closes.to_numpy(dtype=float, na_value=np.nan)
+            if not np.isfinite(prices).all() or (prices <= 0).any():
+                return 'Undefined correlation from constant or invalid history.'
+            returns = closes.pct_change(fill_method=None).iloc[1:]
+            correlation = float(returns.candidate.corr(returns.held))
             if not isfinite(correlation):
                 return 'Undefined correlation from constant or invalid history.'
             held_side = 1 if str(getattr(position['direction'], 'value', position['direction'])) == 'long' else -1

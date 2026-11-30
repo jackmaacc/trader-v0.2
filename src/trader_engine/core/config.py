@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from trader_engine.core.models import AssetClass
 
@@ -39,7 +39,8 @@ class UniverseConfig(StrictConfig):
 
 
 class DataConfig(StrictConfig):
-    historical_provider: Literal["yfinance"] = "yfinance"
+    historical_provider: Literal["yfinance", "daily_csv"] = "yfinance"
+    csv_dir: Path | None = None
     live_provider: Literal["yfinance", "mock"] = "mock"
     start_date: str | date | datetime = "2020-01-01"
     end_date: str | date | datetime | None = None
@@ -47,6 +48,15 @@ class DataConfig(StrictConfig):
     adjust_prices: bool = True
     use_cache: bool = True
     min_history_bars: int = 250
+
+    @model_validator(mode="after")
+    def validate_csv_source(self) -> "DataConfig":
+        if self.historical_provider == "daily_csv":
+            if self.csv_dir is None:
+                raise ValueError("daily_csv requires data.csv_dir")
+            if self.interval != "1d" or self.adjust_prices:
+                raise ValueError("daily_csv reads daily prices as supplied; use interval: 1d and adjust_prices: false")
+        return self
 
     def start_date_string(self) -> str:
         return _date_to_string(self.start_date) or "2020-01-01"

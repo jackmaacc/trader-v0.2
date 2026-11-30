@@ -16,6 +16,7 @@ from trader_engine.analytics.diagnostics import (
     trade_diagnostics,
     transition_edge_summary,
 )
+from trader_engine.backtest.engine import TERMINAL_HOLDING_COLUMNS
 from trader_engine.research.context import PreparedDataset, ResearchContext
 from trader_engine.research.quality import build_quality_gate_tables, quality_report_frames
 from trader_engine.research.selection import apply_opportunity_caps, selection_report_frames
@@ -43,6 +44,10 @@ class FoldWindow:
         }
 
 
+def _empty_terminal_holdings() -> pd.DataFrame:
+    return pd.DataFrame(columns=(*TERMINAL_HOLDING_COLUMNS, "fold_id", "split"))
+
+
 @dataclass
 class WalkForwardResult:
     folds: pd.DataFrame
@@ -53,6 +58,7 @@ class WalkForwardResult:
     attribution_frames: dict[str, pd.DataFrame]
     diagnostic_frames: dict[str, pd.DataFrame]
     quality_frames: dict[str, pd.DataFrame]
+    terminal_holdings: pd.DataFrame = field(default_factory=_empty_terminal_holdings)
 
 
 @dataclass
@@ -174,6 +180,7 @@ class WalkForwardRunner:
         fold_metrics_records: list[dict[str, object]] = []
         trade_frames: list[pd.DataFrame] = []
         order_frames: list[pd.DataFrame] = []
+        holding_frames: list[pd.DataFrame] = []
         validation_trade_history: list[pd.DataFrame] = []
         candidate_frames: list[pd.DataFrame] = []
 
@@ -199,6 +206,8 @@ class WalkForwardRunner:
                     validation_trades = validation_result.trades.assign(fold_id=fold.fold_id, split="validation")
                     trade_frames.append(validation_trades)
                     validation_trade_history.append(validation_trades)
+                if not validation_result.terminal_holdings.empty:
+                    holding_frames.append(validation_result.terminal_holdings.assign(fold_id=fold.fold_id, split="validation"))
                 if not validation_result.orders.empty:
                     order_frames.append(validation_result.orders.assign(fold_id=fold.fold_id, split="validation"))
 
@@ -235,6 +244,8 @@ class WalkForwardRunner:
                 fold_metrics_records.append(self._metric_record(fold, "test", test_result.metrics, len(test_frames)))
                 if not test_result.trades.empty:
                     trade_frames.append(test_result.trades.assign(fold_id=fold.fold_id, split="test"))
+                if not test_result.terminal_holdings.empty:
+                    holding_frames.append(test_result.terminal_holdings.assign(fold_id=fold.fold_id, split="test"))
                 if not test_result.orders.empty:
                     order_frames.append(test_result.orders.assign(fold_id=fold.fold_id, split="test"))
 
@@ -256,6 +267,7 @@ class WalkForwardRunner:
             attribution_frames=attribution_frames,
             diagnostic_frames=diagnostic_frames,
             quality_frames=quality_frames,
+            terminal_holdings=pd.concat(holding_frames, ignore_index=True) if holding_frames else _empty_terminal_holdings(),
         )
 
     def _build_folds(self, frames_by_symbol: dict[str, pd.DataFrame]) -> list[FoldWindow]:

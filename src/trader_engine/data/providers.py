@@ -31,6 +31,30 @@ class YFinanceHistoricalProvider(HistoricalDataProvider):
         return normalize_ohlcv(frame)
 
 
+class DailyCSVProvider(HistoricalDataProvider):
+    """Read a local OHLCV snapshot with one ISO date per daily bar."""
+
+    name = "daily_csv"
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+
+    def fetch_bars(self, request: DataRequest) -> pd.DataFrame:
+        symbol = request.member.market_symbol
+        if Path(symbol).name != symbol or "\\" in symbol:
+            raise ValueError(f"Map {symbol!r} to a filename-safe provider symbol")
+        path = self.directory / f"{symbol}.csv"
+        frame = pd.read_csv(path, dtype={"date": str})
+        if "date" not in frame:
+            raise ValueError(f"{path} requires a date column")
+        frame.index = pd.to_datetime(frame.pop("date"), format="%Y-%m-%d")
+        bars = normalize_ohlcv(frame)
+        bars = bars.loc[bars.index >= pd.Timestamp(request.start)]
+        if request.end:
+            bars = bars.loc[bars.index < pd.Timestamp(request.end)]
+        return bars
+
+
 class YFinanceLiveDataProvider(LiveDataProvider):
     name = "yfinance"
 
@@ -61,23 +85,27 @@ class MarketDataService:
         self.use_cache = use_cache
 
     def load_history(self, request: DataRequest) -> pd.DataFrame:
-        if self.use_cache and self.cache is not None:
-            cached = self.cache.load(request)
-            if cached is not None:
-                LOGGER.debug("Cache hit for %s", request.member.symbol)
-                return cached
+        # An open-ended range can acquire or revise bars every time it is requested.
+        if not self.use_cache or self.cache is None or not request.end:
+            return self.provider.fetch_bars(request)
+
+        cached = self.cache.load(request)
+        if cached is not None:
+            LOGGER.debug("Cache hit for %s", request.member.symbol)
+            return cached
 
         frame = self.provider.fetch_bars(request)
-
-        if self.use_cache and self.cache is not None:
-            self.cache.store(request, frame)
-
+        self.cache.store(request, frame)
         return frame
 
 
-def build_historical_provider(name: str) -> HistoricalDataProvider:
+def build_historical_provider(name: str, csv_dir: Path | None = None) -> HistoricalDataProvider:
     if name == "yfinance":
         return YFinanceHistoricalProvider()
+    if name == "daily_csv":
+        if csv_dir is None:
+            raise ValueError("daily_csv requires a CSV directory")
+        return DailyCSVProvider(csv_dir)
     raise ValueError(f"Unsupported historical provider: {name}")
 
 
@@ -89,9 +117,11 @@ def build_live_provider(name: str) -> LiveDataProvider:
     raise ValueError(f"Unsupported live provider: {name}")
 
 
-def build_data_service(cache_dir: Path, provider_name: str, use_cache: bool) -> MarketDataService:
+def build_data_service(
+    cache_dir: Path, provider_name: str, use_cache: bool, csv_dir: Path | None = None
+) -> MarketDataService:
     return MarketDataService(
-        provider=build_historical_provider(provider_name),
-        cache=MarketDataCache(cache_dir),
+        provider=build_historical_provider(provider_name, csv_dir),
+        cache=None if provider_name == "daily_csv" else MarketDataCache(cache_dir),
         use_cache=use_cache,
     )

@@ -16,6 +16,7 @@ from trader_engine.markov.engine import MarkovAnalyzer
 from trader_engine.risk.engine import RiskManager
 from trader_engine.signals.engine import SignalEngine
 from trader_engine.states import build_state_model
+from trader_engine.states.base import MissingTrainingFeatures
 
 LOGGER = logging.getLogger(__name__)
 
@@ -50,6 +51,7 @@ class ResearchContext:
             cache_dir=self.config.storage.cache_path(),
             provider_name=self.config.data.historical_provider,
             use_cache=self.config.data.use_cache,
+            csv_dir=self.config.data.csv_dir,
         )
         self.universe_manager = UniverseManager(config.universe)
         self._bundle_cache: dict[AssetClass, AssetResearchBundle] = {}
@@ -84,11 +86,15 @@ class ResearchContext:
             try:
                 raw = self.data_service.load_history(request)
             except Exception as exc:
+                if request.provider == "daily_csv":
+                    raise ValueError(f"Could not replay {member.symbol}: {exc}") from exc
                 skipped += 1
                 LOGGER.warning("Skipping %s: %s", member.symbol, exc)
                 continue
 
             if len(raw) < self.config.data.min_history_bars:
+                if request.provider == "daily_csv":
+                    raise ValueError(f"{member.symbol} has only {len(raw)} bars in the requested interval")
                 skipped += 1
                 LOGGER.warning("Skipping %s: only %s bars", member.symbol, len(raw))
                 continue
@@ -103,6 +109,8 @@ class ResearchContext:
         self,
         members_by_symbol: dict[str, UniverseMember] | None = None,
         raw_by_symbol: dict[str, pd.DataFrame] | None = None,
+        *,
+        calibrate_for_historical_signals: bool = False,
     ) -> PreparedDataset:
         loaded_internally = members_by_symbol is None or raw_by_symbol is None
         if members_by_symbol is None or raw_by_symbol is None:
@@ -121,7 +129,29 @@ class ResearchContext:
             bundle = self.bundle_for(member.asset_class)
             enriched = bundle.feature_engineer.transform(raw, member.asset_class)
             state_model = bundle.create_state_model()
-            classified = state_model.fit_transform(enriched)
+            states = bundle.resolved_config.states
+            learned = states.model_name not in {"composite_rule", "rich_composite_rule"} or (
+                states.model_name == "rich_composite_rule" and states.rich_merge_sparse_states
+            )
+            if calibrate_for_historical_signals and learned:
+                # Freeze one vocabulary per symbol so all scored rows and their
+                # transition counts refer to the same fitted bins or clusters.
+                minimum = max(1, bundle.resolved_config.signals.min_training_bars)
+                for fit_bars in range(minimum, len(enriched)):
+                    try:
+                        state_model.fit(enriched.iloc[:fit_bars])
+                    except MissingTrainingFeatures:
+                        # E.g., the first 20-bar feature is still warming up.
+                        continue
+                    break
+                else:
+                    LOGGER.warning("Skipping %s: insufficient calibration data and a subsequent scoring bar", symbol)
+                    continue
+                classified = state_model.classify(enriched)
+                classified["state_calibration"] = False
+                classified.loc[classified.index[:fit_bars], "state_calibration"] = True
+            else:
+                classified = state_model.fit_transform(enriched)
             if classified.dropna(subset=["state"]).empty:
                 LOGGER.warning("Skipping %s: no valid state observations", member.symbol)
                 continue

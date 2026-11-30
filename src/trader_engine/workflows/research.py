@@ -31,7 +31,7 @@ class ResearchWorkflow:
 
     def run(self) -> dict[str, object]:
         LOGGER.info("Running research workflow")
-        dataset = self.context.prepare_dataset()
+        dataset = self.context.prepare_dataset(calibrate_for_historical_signals=True)
         analyses_by_symbol = {}
         frames_by_symbol: dict[str, pd.DataFrame] = {}
         for symbol, member in dataset.members_by_symbol.items():
@@ -92,6 +92,9 @@ class ResearchWorkflow:
 
         metadata = {
             "run_at": datetime.now(timezone.utc).isoformat(),
+            "last_bar_by_symbol": {
+                symbol: bars.index.max().isoformat() for symbol, bars in dataset.raw_by_symbol.items()
+            },
             "processed_symbols": dataset.processed_symbols,
             "skipped_symbols": dataset.skipped_symbols,
             "universe_size": len(dataset.members_by_symbol) + dataset.skipped_symbols,
@@ -150,6 +153,7 @@ class ResearchWorkflow:
         self.artifacts.write_frame("backtest/equity_curve.csv", backtest.equity_curve)
         self.artifacts.write_frame("backtest/trades.csv", backtest.trades)
         self.artifacts.write_frame("backtest/orders.csv", backtest.orders)
+        self.artifacts.write_frame("backtest/terminal_holdings.csv", backtest.terminal_holdings)
         self.artifacts.write_frame("analytics/performance_by_state.csv", backtest.state_performance)
         self.artifacts.write_frame("analytics/performance_by_transition.csv", backtest.transition_performance)
         self.artifacts.write_frame("analytics/subperiod_performance.csv", backtest.subperiod_performance)

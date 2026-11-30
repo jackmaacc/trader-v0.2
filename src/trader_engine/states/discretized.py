@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 
 from trader_engine.core.config import StateConfig
-from trader_engine.states.base import BaseStateModel
+from trader_engine.states.base import BaseStateModel, MissingTrainingFeatures
 from trader_engine.states.utils import SparseStateReducer, infer_state_family, sanitize_feature_name
 
 
@@ -19,9 +19,12 @@ class FeatureBinStateModel(BaseStateModel):
 
     def fit(self, frame: pd.DataFrame) -> "FeatureBinStateModel":
         prepared = self._prepare_feature_frame(frame, fit=True)
-        self.selected_features = self._select_features(prepared)
+        available = self._configured_columns(prepared)
+        if not available:
+            raise ValueError("No enabled bin_features or feature groups were found in the feature frame.")
+        self.selected_features = [name for name in available if prepared[name].notna().any()]
         if not self.selected_features:
-            raise ValueError("No configured bin_features were found in the feature frame.")
+            raise MissingTrainingFeatures("Configured bin features have no observations in the training window.")
 
         self.bin_edges = {}
         for feature in self.selected_features:
@@ -135,7 +138,7 @@ class FeatureBinStateModel(BaseStateModel):
             prepared[column_name] = pd.concat(group_series, axis=1).mean(axis=1)
         return prepared
 
-    def _select_features(self, prepared: pd.DataFrame) -> list[str]:
+    def _configured_columns(self, prepared: pd.DataFrame) -> list[str]:
         disabled = set(self.state_config.bin_disabled_features)
         group_columns = {str(group["column_name"]): group for group in self.active_groups}
         replaced_members = {
@@ -150,13 +153,13 @@ class FeatureBinStateModel(BaseStateModel):
         for feature in self.state_config.bin_features:
             if feature in disabled or feature in replaced_members:
                 continue
-            if feature in prepared.columns and prepared[feature].notna().any():
+            if feature in prepared.columns:
                 selected.append(feature)
 
         for column_name in group_columns:
             if column_name in disabled:
                 continue
-            if column_name in prepared.columns and prepared[column_name].notna().any() and column_name not in selected:
+            if column_name in prepared.columns and column_name not in selected:
                 selected.append(column_name)
         return selected
 

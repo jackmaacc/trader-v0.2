@@ -67,6 +67,8 @@ trader-v0.2/
 
 ## Research Integrity
 
+In ordinary research, learned bins, clusters and sparse-state mappings are fitted once per symbol on its initial `signals.min_training_bars` completed bars (at least one). If the configured training features are still warming up, calibration extends until the model can fit. Their definitions are then fixed for this run. Rows marked `state_calibration=true` in the per-symbol artifact have in-sample labels and flat signals. The first subsequent bar is the first scoring bar. A symbol with no scoring bar is skipped. The latest opportunity and exported fitted-model diagnostics use the same definitions as its historical scores. Fixed-rule classifiers keep their existing thresholds. The separate walk-forward evaluation fits each model within its training fold.
+
 The historical signal pipeline is walk-forward. For each timestamp, the engine:
 
 1. builds the Markov model using data available up to that bar
@@ -99,9 +101,21 @@ pip install -r requirements.txt
 
 ## Run Research
 
+From the repository root you can replay the included synthetic daily data without API keys or downloads:
+
+```bash
+python scripts/run_research.py --config configs/offline_demo.yaml
+```
+
+The demo uses invented prices for a weekday ETF and a seven-day crypto series. The console shows simulated return, drawdown, trade count and signal timestamps. The example ends on Sunday, March 24. In `artifacts/offline_demo/backtest/terminal_holdings.csv`, the ETF is still owned at its Friday price. Its signed market value plus the cash in the last row of `equity_curve.csv` equals ending equity. Extend the exclusive end date to March 26 to include the following Monday and inspect `trades.csv` for the exit.
+
+To replay your own data, copy the demo config, change its output directory, and point `data.csv_dir` to one `<provider-symbol>.csv` per configured instrument. Use columns `date,open,high,low,close,volume` with one `YYYY-MM-DD` row per observed daily bar. The provider uses prices as supplied, applies an inclusive start and exclusive end, and re-reads files on every run. Use the universe's symbol map for tickers containing a slash.
+
 ```bash
 python scripts/run_research.py --config configs/default.yaml
 ```
+
+With `data.end_date` unset, each run fetches fresh history. Set an explicit end date and enable `data.use_cache` to reuse a fixed range. In `run_summary.json`, `metadata.last_bar_by_symbol` gives the latest input bar for each processed symbol and `metadata.run_at` records when the report was generated.
 
 For a faster smoke run against a smaller universe:
 

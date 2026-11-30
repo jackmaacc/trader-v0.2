@@ -10,6 +10,8 @@ def compute_performance_metrics(
     equity_curve: pd.DataFrame,
     trades: pd.DataFrame,
     annualization_factor: int,
+    *,
+    orders: pd.DataFrame | None = None,
 ) -> dict[str, float | int]:
     if equity_curve.empty:
         return {
@@ -60,7 +62,12 @@ def compute_performance_metrics(
     exposure_adjusted_return = float(total_return / avg_exposure) if avg_exposure > 0 else 0.0
 
     turnover = 0.0
-    if not trades.empty and "entry_notional" in trades and "exit_notional" in trades:
+    if orders is not None:
+        # A filled entry contributes even if its position remains open at the end.
+        if not orders.empty:
+            fills = orders.loc[orders["status"] == "filled"]
+            turnover = float((fills["price"] * fills["quantity"]).abs().sum() / equity.mean())
+    elif not trades.empty and "entry_notional" in trades and "exit_notional" in trades:
         turnover = float((trades["entry_notional"].abs() + trades["exit_notional"].abs()).sum() / equity.mean())
 
     trade_count = int(len(trades))
